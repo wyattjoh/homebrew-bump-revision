@@ -1,0 +1,114 @@
+name: 'Update Homebrew Formula'
+description: 'Updates a Homebrew formula with a new version and commit revision'
+author: 'Wyatt Johnson'
+
+branding:
+  icon: 'package'
+  color: 'orange'
+
+inputs:
+  tap:
+    description: 'The Homebrew tap repository (e.g., user/homebrew-tap)'
+    required: true
+  formula:
+    description: 'The name of the formula to update'
+    required: true
+  source-repository:
+    description: 'The source repository to get the revision from'
+    required: false
+    default: ${{ github.repository }}
+  github-token:
+    description: 'GitHub token with access to the tap repository'
+    required: true
+  git-user-name:
+    description: 'Git user name for commits'
+    required: false
+    default: 'github-actions[bot]'
+  git-user-email:
+    description: 'Git user email for commits'
+    required: false
+    default: '41898282+github-actions[bot]@users.noreply.github.com'
+
+outputs:
+  tag:
+    description: 'The tag that was used for the update'
+    value: ${{ steps.update.outputs.tag }}
+  revision:
+    description: 'The revision SHA that was used for the update'
+    value: ${{ steps.update.outputs.revision }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Checkout tap repository
+      uses: actions/checkout@v4
+      with:
+        repository: ${{ inputs.tap }}
+        token: ${{ inputs.github-token }}
+        path: homebrew-tap
+
+    - name: Update formula
+      id: update
+      shell: bash
+      run: |
+        # Extract version from tag
+        NEW_VERSION=${GITHUB_REF#refs/tags/v}
+        NEW_TAG=${GITHUB_REF#refs/tags/}
+        
+        echo "Updating formula ${{ inputs.formula }} to ${NEW_TAG}"
+        
+        cd homebrew-tap
+        
+        # Get the current commit SHA for the new tag from the context
+        # Since this runs after the tag push, GITHUB_SHA should be the correct commit
+        NEW_REVISION=${GITHUB_SHA}
+        
+        echo "Using revision: ${NEW_REVISION}"
+        
+        # Update the formula file
+        FORMULA_FILE="Formula/${{ inputs.formula }}.rb"
+        
+        if [[ ! -f "${FORMULA_FILE}" ]]; then
+          echo "Error: Formula file ${FORMULA_FILE} not found"
+          exit 1
+        fi
+        
+        # Create backup and update
+        cp "${FORMULA_FILE}" "${FORMULA_FILE}.backup"
+        
+        sed -i.bak "s/\(tag:[[:space:]]*\)\"[^\"]*\"/\1\"${NEW_TAG}\"/" "${FORMULA_FILE}"
+        sed -i.bak "s/\(revision:[[:space:]]*\)\"[^\"]*\"/\1\"${NEW_REVISION}\"/" "${FORMULA_FILE}"
+        rm "${FORMULA_FILE}.bak"
+        
+        # Check if any changes were made
+        if diff "${FORMULA_FILE}.backup" "${FORMULA_FILE}" > /dev/null; then
+          echo "No changes needed - formula already up to date"
+          rm "${FORMULA_FILE}.backup"
+          exit 0
+        fi
+        
+        rm "${FORMULA_FILE}.backup"
+        
+        # Configure git and commit
+        git config user.name "${{ inputs.git-user-name }}"
+        git config user.email "${{ inputs.git-user-email }}"
+        
+        git add "${FORMULA_FILE}"
+        
+        if git diff --staged --quiet; then
+          echo "No staged changes to commit"
+          exit 0
+        fi
+        
+        git commit -m "${{ inputs.formula }}: update to ${NEW_TAG}"
+        git push
+        
+        # Set outputs
+        echo "tag=${NEW_TAG}" >> $GITHUB_OUTPUT
+        echo "revision=${NEW_REVISION}" >> $GITHUB_OUTPUT
+        
+        echo "Successfully updated ${{ inputs.formula }} to ${NEW_TAG} (${NEW_REVISION})"
+        
+        # Clean up by removing the checkout directory
+        cd ..
+        rm -rf homebrew-tap
