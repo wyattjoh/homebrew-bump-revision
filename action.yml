@@ -1,5 +1,5 @@
 name: 'Update Homebrew Formula Revision'
-description: 'Updates a Homebrew formula with a new version and commit revision'
+description: 'Updates a Homebrew formula. Supports build-from-source (revision mode) and pre-built binary (checksums mode).'
 author: 'Wyatt Johnson'
 
 branding:
@@ -141,6 +141,8 @@ runs:
         BINARY_NAME: ${{ inputs.binary-name }}
         CHECKSUMS: ${{ inputs.checksums }}
       run: |
+        echo "Updating formula ${{ inputs.formula }} checksums for ${TAG}"
+
         if [[ ! -f "${FORMULA_FILE}" ]]; then
           echo "Error: Formula file ${FORMULA_FILE} not found"
           exit 1
