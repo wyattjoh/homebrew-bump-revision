@@ -7,6 +7,10 @@ branding:
   color: 'orange'
 
 inputs:
+  mode:
+    description: 'Update mode: "revision" (tag/revision fields) or "checksums" (url/sha256 fields)'
+    required: false
+    default: 'revision'
   tap:
     description: 'The Homebrew tap repository (e.g., user/homebrew-tap)'
     required: true
@@ -28,14 +32,26 @@ inputs:
     description: 'Git user email for commits'
     required: false
     default: '41898282+github-actions[bot]@users.noreply.github.com'
+  tag:
+    description: 'Full release tag for checksums mode (e.g. stacked-prs-v1.2.0)'
+    required: false
+    default: ''
+  binary-name:
+    description: 'Binary filename inside each tarball (e.g. stacked-prs)'
+    required: false
+    default: ''
+  checksums:
+    description: 'JSON string mapping Deno target names to SHA256 hashes (e.g. {"aarch64-apple-darwin":"abc..."})'
+    required: false
+    default: ''
 
 outputs:
   tag:
     description: 'The tag that was used for the update'
-    value: ${{ steps.update.outputs.tag }}
+    value: ${{ steps.update-revision.outputs.tag || steps.update-checksums.outputs.tag }}
   revision:
     description: 'The revision SHA that was used for the update'
-    value: ${{ steps.update.outputs.revision }}
+    value: ${{ steps.update-revision.outputs.revision }}
 
 runs:
   using: 'composite'
@@ -47,68 +63,110 @@ runs:
         token: ${{ inputs.github-token }}
         path: homebrew-tap
 
-    - name: Update formula
-      id: update
+    - name: Update formula (revision mode)
+      id: update-revision
+      if: ${{ inputs.mode == 'revision' }}
       shell: bash
       run: |
         # Extract version from tag
         NEW_VERSION=${GITHUB_REF#refs/tags/v}
         NEW_TAG=${GITHUB_REF#refs/tags/}
-        
+
         echo "Updating formula ${{ inputs.formula }} to ${NEW_TAG}"
-        
+
         cd homebrew-tap
-        
+
         # Get the current commit SHA for the new tag from the context
         # Since this runs after the tag push, GITHUB_SHA should be the correct commit
         NEW_REVISION=${GITHUB_SHA}
-        
+
         echo "Using revision: ${NEW_REVISION}"
-        
+
         # Update the formula file
         FORMULA_FILE="Formula/${{ inputs.formula }}.rb"
-        
+
         if [[ ! -f "${FORMULA_FILE}" ]]; then
           echo "Error: Formula file ${FORMULA_FILE} not found"
           exit 1
         fi
-        
+
         # Create backup and update
         cp "${FORMULA_FILE}" "${FORMULA_FILE}.backup"
-        
+
         sed -i.bak "s/\(tag:[[:space:]]*\)\"[^\"]*\"/\1\"${NEW_TAG}\"/" "${FORMULA_FILE}"
         sed -i.bak "s/\(revision:[[:space:]]*\)\"[^\"]*\"/\1\"${NEW_REVISION}\"/" "${FORMULA_FILE}"
         rm "${FORMULA_FILE}.bak"
-        
+
         # Check if any changes were made
         if diff "${FORMULA_FILE}.backup" "${FORMULA_FILE}" > /dev/null; then
           echo "No changes needed - formula already up to date"
           rm "${FORMULA_FILE}.backup"
           exit 0
         fi
-        
+
         rm "${FORMULA_FILE}.backup"
-        
+
         # Configure git and commit
         git config user.name "${{ inputs.git-user-name }}"
         git config user.email "${{ inputs.git-user-email }}"
-        
+
         git add "${FORMULA_FILE}"
-        
+
         if git diff --staged --quiet; then
           echo "No staged changes to commit"
           exit 0
         fi
-        
+
         git commit -m "${{ inputs.formula }}: update to ${NEW_TAG}"
         git push
-        
+
         # Set outputs
         echo "tag=${NEW_TAG}" >> $GITHUB_OUTPUT
         echo "revision=${NEW_REVISION}" >> $GITHUB_OUTPUT
-        
+
         echo "Successfully updated ${{ inputs.formula }} to ${NEW_TAG} (${NEW_REVISION})"
-        
+
         # Clean up by removing the checkout directory
+        cd ..
+        rm -rf homebrew-tap
+
+    - name: Update formula (checksums mode)
+      id: update-checksums
+      if: ${{ inputs.mode == 'checksums' }}
+      shell: bash
+      env:
+        FORMULA_FILE: homebrew-tap/Formula/${{ inputs.formula }}.rb
+        REPO: ${{ inputs.source-repository }}
+        TAG: ${{ inputs.tag }}
+        BINARY_NAME: ${{ inputs.binary-name }}
+        CHECKSUMS: ${{ inputs.checksums }}
+      run: |
+        if [[ ! -f "${FORMULA_FILE}" ]]; then
+          echo "Error: Formula file ${FORMULA_FILE} not found"
+          exit 1
+        fi
+
+        python3 "${{ github.action_path }}/scripts/patch_formula_checksums.py"
+
+        cd homebrew-tap
+        git config user.name "${{ inputs.git-user-name }}"
+        git config user.email "${{ inputs.git-user-email }}"
+
+        git add "Formula/${{ inputs.formula }}.rb"
+
+        if git diff --staged --quiet; then
+          echo "No staged changes to commit"
+          cd ..
+          rm -rf homebrew-tap
+          exit 0
+        fi
+
+        git commit -m "${{ inputs.formula }}: update to ${TAG}"
+        git push
+
+        echo "tag=${TAG}" >> $GITHUB_OUTPUT
+
+        echo "Successfully updated ${{ inputs.formula }} to ${TAG}"
+
         cd ..
         rm -rf homebrew-tap
